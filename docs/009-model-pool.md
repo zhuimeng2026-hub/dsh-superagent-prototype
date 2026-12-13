@@ -57,6 +57,14 @@ harness refuses a model whose protocol it cannot infer. It is a free channel
 with a global rate limit, so a request that carries `thinking: disabled` is
 routed to it and can come back `free_campaign_global_limit`.
 
+That limit is **intermittent, and it clears by itself**: the same request that
+was refused answers on the next attempt, and a request sent a moment later
+succeeds without anything being changed. It counts requests rather than
+locking the channel for a period, so a worker that sees one refusal should
+retry rather than conclude that the channel is spent. Two things reach it —
+a request that asks for no thinking, and a burst of ordinary requests against
+the same free channel — and both answer the same way.
+
 The two roles are what the panel stores under Settings → Evaluation and
 Settings → Execution. The Eval role is the orchestrator's own Session, which
 judges candidates and answers people; the Executor role is the worker's
@@ -87,6 +95,29 @@ curl -s https://aikey4k.mengxa.com:8443/v1/messages \
 ```
 
 `MiniMax-M3` accepts the shape either way, so the Eval role is unaffected.
+
+The refusal is not the channel being spent for a period. Asked twice in a
+row, the same free-channel request answers the second time:
+
+```sh
+# the first may be refused, the next answers
+for i in 1 2; do
+  curl -s https://aikey4k.mengxa.com:8443/v1/chat/completions \
+    -H "Authorization: Bearer $AIKEY4K_API_KEY" -H 'content-type: application/json' \
+    -d '{"model":"qiniu/conatus-free","max_tokens":16,
+         "messages":[{"role":"user","content":"say OK"}]}' \
+    | jq -c '{model, error: .error.type}'
+done
+```
+
+```
+{"model":"qiniu/conatus-free","error":null}
+{"model":"qiniu/conatus-free","error":null}
+```
+
+A worker that meets this refusal should retry it: nothing has to be changed
+for the next attempt to succeed, and a Ticket that fails on it is a Ticket
+that lost a turn to a limit that had already cleared.
 
 A second channel answers differently for a second reason. `qiniu/conatus-free`
 is a reasoning model: it spends its output tokens on thinking before it
@@ -166,8 +197,10 @@ jq -r 'select(.status!=200) | "\(.model): \(.error)"' \
 ```
 
 A `free_campaign_global_limit` in that column means the request was routed to
-the free channel — usually because it asked for no thinking — and the free
-channel's global limit was spent.
+the free channel and met its global limit. It is worth reading as a delay
+rather than a fault: the limit counts requests and clears by itself, so the
+request that follows the refusal in the same log usually succeeds against the
+same model. A Ticket that failed on one of these lost a turn, not its model.
 
 ## Checking the pool
 

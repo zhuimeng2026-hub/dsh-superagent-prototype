@@ -105,6 +105,16 @@ describe('009 Model pool', () => {
     expect(doc).toContain('qiniu/conatus-free')
     expect(doc).toContain('free_campaign_global_limit')
   })
+  it('says the free channel clears its own limit, so a worker retries', () => {
+    // the limit counts requests rather than holding the channel for a period;
+    // a doc that left that out would send a reader to swap the model instead
+    if (!present) return
+    const live = new Set(patches.flatMap(declaredModels))
+    if (!live.has('qiniu/conatus-free')) return
+    // both halves of the fact: the limit passes, and the answer is to retry
+    expect(doc).toMatch(/intermittent|clears by itself/)
+    expect(doc).toMatch(/should retry|retry it|retries/)
+  })
   it('says that a model the catalog does not describe has to be declared in full', () => {
     // the harness refuses a model whose protocol it cannot infer; the free
     // channel is one, and the doc has to say so or the next reader repeats the
