@@ -1,0 +1,51 @@
+# dsh-superagent, started at boot.
+#
+# The unit owns the boot start. Liveness, and the recovery of a service that
+# stops later, belong to `scripts/dsh-superagent status` and to the hourly
+# check. This unit calls the same script, so the stop marker, the logs and the
+# exit codes mean here what they mean when a person runs it.
+#
+# Install it as a user unit, so the profile, its credentials and its state
+# stay in the operator's home. Adjust the paths below to the checkout and to
+# the operator, then:
+#
+#   cp examples/dsh-superagent.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now dsh-superagent.service
+#
+# A user unit starts at boot only while the operator lingers:
+#
+#   loginctl enable-linger <operator>
+[Unit]
+Description=dsh-superagent (Superagent profile)
+After=network-online.target
+Wants=network-online.target
+# Ten starts in ten minutes are enough to outlast a model gateway that is not
+# up yet; the hourly check takes over after that.
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/dsh-superagent
+Environment=HOME=/root
+Environment=PATH=/root/.local/bin:/root/.nvm/versions/node/v22.22.1/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EnvironmentFile=-/root/.dsh/.env
+# A boot is an order to run, so the marker an earlier shutdown left is cleared
+# before the service starts. Without it a start that failed would keep the
+# service stopped for the hourly check as well.
+ExecStartPre=-/bin/rm -f /opt/dsh-superagent/.artifacts/control/profiles/superagent/manually-stopped
+ExecStart=/opt/dsh-superagent/scripts/dsh-superagent-service start
+ExecStop=/opt/dsh-superagent/scripts/dsh-superagent-service stop
+# The service script waits five minutes for the Executors to finish; systemd
+# waits a little longer, so the script's own timeout decides.
+TimeoutStartSec=180
+TimeoutStopSec=330
+# A start that did not come up is retried; a service that stops later is the
+# hourly check's business.
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=default.target

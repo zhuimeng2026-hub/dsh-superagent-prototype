@@ -24,7 +24,7 @@ Read the numbered documents in order; each builds only on the ones before it:
 - [006 Deployment](docs/006-deployment.md) — manual setup, configuration, upgrades, troubleshooting
 - [007 Architecture](docs/007-architecture.md) — developer guide: modules, tests, persistence, interfaces
 - [008 Cookbook](docs/008-cookbook.md) — how to add a new Source
-- [009 Model pool](docs/009-model-pool.md) — the machine's model gateway (magpie), routing groups, pools
+- [009 Model pool](docs/009-model-pool.md) — the machine's model gateway, the models it serves, the request shape that behaves differently
 
 ## Commands
 
@@ -83,7 +83,7 @@ These are the ones that surprise people:
 - **`tests/model-surface.spec.ts`** checks everything a model reads — tools, prompts, skills, inputs — against the tool schemas, the execution environment and the glossary, within a per-role character budget (`orchestrator` 59 000, `worker` 40 500). It also bans a list of retired terms (`member`, `topic`, `reopen`, `event/`, `task/`, `guide/`) and a list of banned phrases, and refuses several patterns of tool and prompt text. Growing `prompts/` or a tool description can break it; if you must raise the budget, do it on purpose and say why in the commit message.
 - **`tests/cards.spec.ts`** checks the rules the built-in prompt text must state, file by file.
 - **`tests/bundle-patch.spec.ts`** reads `cordis.patch.yml` the way the host reads it.
-- **`tests/model-pool.spec.ts`** verifies `docs/009-model-pool.md`: the groups and models magpie knows, and their counts match reality.
+- **`tests/model-pool.spec.ts`** verifies `docs/009-model-pool.md`: the models the machine's own profile patch declares, the gateway it points at, and the request shape that behaves differently.
 
 ## Prompts, skills and settings
 
@@ -97,9 +97,9 @@ These are the ones that surprise people:
 The live instance differs from the repository template; keep the difference in mind before "fixing" the profile.
 
 - Profile `superagent`, panel on `127.0.0.1:3082`, state directory `/root/.dsh/state/superagent` (`orchestrator.sqlite`, `worker-bin/`, `worker-gitconfig`, `work/`).
-- The live profile patch `~/.dsh/profiles/superagent/cordis.patch.yml` carries **local-only** additions that are not in `examples/profile.cordis.patch.yml`: the `llm-pi-ai` provider override pointing at the magpie gateway (`api: openai-completions`, `baseURL: http://127.0.0.1:3425/v1`, `apiKeyEnv: MAGPIE_GATEWAY_KEY`, from `~/.dsh/.credentials.yaml`) and `agent-default-model` set to `group/dsh`. A second gateway (`qiniu`) has its own credential env var.
-- **Models come from a local gateway, not from one pool.** `docs/009-model-pool.md` describes it: magpie on `127.0.0.1:3425` (systemd user unit `magpie.service`) fronts two pools, `aikey4k` and `minimax-cn`, and spreads work over them with routing groups. The Eval and Executor roles name `group/dsh`; Claude Code's tiers name `group/claude` and `group/cheap`. magpie rewrites both the profile patch and `~/.claude/settings.json` when its catalog changes — change them with `magpie group ...` / `magpie claude ...`, never by hand.
-- **MiniMax's M3.1 Flash refuses thinking-off requests**, and the `aikey4k` gateway redacts the field names in that refusal, so magpie cannot recognise it and does not retry. Claude Code therefore needs `alwaysThinkingEnabled: true` in `~/.claude/settings.json` (it then sends `thinking: adaptive`, which both pools accept). `group/dsh` is built from MiniMax-M3, which accepts any request shape, so the DSH side needs no such setting. Dropping that flag turns every `group/claude` request into a 400.
+- The live profile patch `~/.dsh/profiles/superagent/cordis.patch.yml` carries **local-only** additions that are not in `examples/profile.cordis.patch.yml`: the `llm-pi-ai` provider override pointing at the new-api gateway (`api: openai-completions`, `baseURL: https://aikey4k.mengxa.com:8443/v1`, `apiKeyEnv: AIKEY4K_API_KEY`, from `~/.dsh/.env`) and `agent-default-model` set to `MiniMax-M3.1-Flash-Preview`. The `headless` profile carries the same provider.
+- **Models come from one gateway, reached directly.** `docs/009-model-pool.md` describes it: new-api on `https://aikey4k.mengxa.com:8443` serves 90 models, and every agent on this machine reaches it without a local proxy in front. The Eval role names `MiniMax-M3`, the Executor role `qiniu/conatus-free`; Claude Code's tiers name `MiniMax-M3.1-Flash-Preview`, `qiniu/conatus-free` and `deepseek-v4.1-flash-1017`.
+- **A request that asks for no thinking is routed to the free channel**, not refused: the gateway sends it to `qiniu/conatus-free`, whose global limit then answers `free_campaign_global_limit`. The same model asked without the field, or with `thinking: adaptive`, answers normally. No `alwaysThinkingEnabled` is needed on either side.
 - The plugin changes process-wide `PATH` and git configuration inside its own process, and it is meant to live in its own profile so a restart of the agent does not close the operator's Sessions.
 
 ## Working against real data

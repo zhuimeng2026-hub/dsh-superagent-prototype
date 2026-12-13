@@ -73,11 +73,11 @@ export const Config = s.object({
     .description('Whether the publishing desk answers the panel: it lists, reads, writes and publishes Markdown files.'),
   rewrite: s.boolean().default(true)
     .description('Whether the panel may turn a document into a plain-language version with a model, next to it as *.飞书版.md.'),
-  rewriteModel: s.string().default('group/dsh')
+  rewriteModel: s.string().default('MiniMax-M3.1-Flash-Preview')
     .description('The model that writes the plain-language version, named as the gateway knows it.'),
-  rewriteBaseUrl: s.string().default('http://127.0.0.1:3425/v1')
+  rewriteBaseUrl: s.string().default('https://aikey4k.mengxa.com:8443/v1')
     .description('The OpenAI-compatible gateway the rewriting model is reached at.'),
-  rewriteKeyEnv: s.string().default('MAGPIE_GATEWAY_KEY')
+  rewriteKeyEnv: s.string().default('AIKEY4K_API_KEY')
     .description('The name of the key the gateway wants; taken from the process environment, or from the credentials file.'),
   rewriteCredentials: s.string().default('')
     .description('Where the key named by rewriteKeyEnv is looked up when the process has no such variable; empty means ~/.dsh/.credentials.yaml.'),

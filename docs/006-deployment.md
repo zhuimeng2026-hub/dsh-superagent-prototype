@@ -140,6 +140,25 @@ Each profile stores logs and control files under `.artifacts/`:
 
 Open the URL printed in the log, then choose **Superagent** in the sidebar.
 
+### Start at boot
+
+A machine that serves the panel after a reboot needs the service to start on its own. A systemd user unit does that, and it calls the same script, so the stop marker, the logs and the exit codes mean there what they mean when a person runs it.
+
+Copy [examples/dsh-superagent.service](../examples/dsh-superagent.service) to `~/.config/systemd/user/`, change the paths in it to the checkout and to the operator, and enable it:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now dsh-superagent.service
+```
+
+A user unit starts at boot only while the operator lingers; `loginctl enable-linger <operator>` turns that on.
+
+The unit owns the boot start only. It reports a service that runs and waits for a person as a success, so a Feishu bot that setup could not check does not make the unit fail, and it retries a start that did not come up. `scripts/dsh-superagent status` stays the answer to whether the service runs; the unit's state says that the boot start happened.
+
+`systemctl --user stop dsh-superagent` stops the service as gracefully as `scripts/dsh-superagent stop`, and therefore pauses the automatic recovery, as an intentional stop does. Starting it again clears the marker.
+
+The wrapper `scripts/dsh-superagent-service` is what the unit calls. It finds `dsh`, which a login shell puts on PATH and that neither systemd nor cron has, and it translates the service script's exit codes: a start that came up is a success even when a part reports an error or the service waits for setup.
+
 ### Hourly check
 
 Create the hourly check in the DeepSeek Harness profile you normally use, not in `superagent`. It must keep running when the agent service is down. Ask an agent in that profile to create an hourly schedule using this prompt, with the checkout path filled in:
@@ -149,6 +168,8 @@ Check dsh-superagent: run `scripts/dsh-superagent --profile superagent status` i
 ```
 
 `--respect-stop` preserves an intentional stop. Only `stop` writes the marker; `start` clears it. `restart` writes no marker, so the check can recover a restart whose shutdown timed out.
+
+The check may also be a crontab entry on the machine itself, which is what a server without a DeepSeek Harness profile to run it in uses. Cron has neither the operator's shell environment nor the PATH that carries `dsh`, so the entry calls `scripts/dsh-superagent-service`, which finds the command itself, rather than `scripts/dsh-superagent`.
 
 ## Settings
 

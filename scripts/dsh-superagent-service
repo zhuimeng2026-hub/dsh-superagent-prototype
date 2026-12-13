@@ -1,0 +1,48 @@
+#!/bin/sh
+# The entry point for starting dsh-superagent outside an interactive shell.
+#
+# `scripts/dsh-superagent` is the interface a person uses. systemd and the
+# hourly check call this wrapper instead, for two reasons: it finds `dsh`,
+# which lives in a directory a login shell puts on PATH and that neither
+# systemd nor cron has; and it translates the script's four exit codes into
+# what the caller asked for.
+#
+# The exit codes of `scripts/dsh-superagent`:
+#
+#   0  the service runs normally                       -> success
+#   1  it does not run, or it did not come up in time  -> failure
+#   2  a part other than the runtime reports an error  -> the service runs; it needs a person
+#   3  it runs and waits for setup                     -> the service runs; it needs a person
+#
+# Only `start` is translated, because only a start asks "does it run now?". A
+# service that runs and waits for a person is not a failed start, so codes 2
+# and 3 leave the caller successful. Every other action keeps its code, so a
+# check still tells a broken part from a service waiting for setup.
+set -u
+
+CHECKOUT=${DSH_SUPERAGENT_CHECKOUT:-/opt/dsh-superagent}
+PROFILE=${DSH_SUPERAGENT_PROFILE:-superagent}
+action=${1:-status}
+
+# `dsh` is installed under a version-managed Node directory. The newest
+# version that carries the command is used, which is the one the profile was
+# installed with.
+if ! command -v dsh >/dev/null 2>&1; then
+  for directory in $(ls -1d /root/.nvm/versions/node/*/bin 2>/dev/null | sort -Vr); do
+    if [ -x "$directory/dsh" ]; then
+      PATH="${PATH:+$PATH:}$directory"
+      export PATH
+      break
+    fi
+  done
+fi
+PATH="${PATH:+$PATH:}/usr/local/bin:/usr/bin:/bin"
+export PATH
+
+"$CHECKOUT/scripts/dsh-superagent" --profile "$PROFILE" "$@"
+code=$?
+if [ "$action" = start ] && [ "$code" -gt 1 ]; then
+  echo "dsh-superagent runs, but it needs a person: the service script reported $code." >&2
+  exit 0
+fi
+exit "$code"

@@ -4,179 +4,131 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 /**
- * 009 Model pool describes the pool this deployment runs on: the models the
- * two pools serve, and the routing groups the agents pick from. It is a
- * property of the machine, not of the bundle, so these checks read the
- * machine's own magpie configuration and are skipped where there is none.
+ * 009 Model pool describes the pool this deployment runs on: the gateway every
+ * agent reaches, the models it serves, and the request shape that behaves
+ * differently. It is a property of the machine, not of the bundle, so these
+ * checks read the machine's own configuration — the DSH profile patch and
+ * Claude Code's settings — and are skipped where there is none.
+ *
+ * The patch is YAML, and this project depends on no YAML parser, so it is read
+ * as text: the anchors below (`- id:`, `baseURL:`, `apiKeyEnv:`) are fixed in
+ * the patch the harness writes, and a change to them shows up here.
  */
-const ROOT = join(homedir(), '.config', 'magpie')
-const PROVIDERS = join(ROOT, 'providers.json')
-const SETTINGS = join(ROOT, 'settings.json')
+const PATCHES = [
+  join(homedir(), '.dsh', 'profiles', 'superagent', 'cordis.patch.yml'),
+  join(homedir(), '.dsh', 'profiles', 'headless', 'cordis.patch.yml'),
+]
 const CLAUDE = join(homedir(), '.claude', 'settings.json')
-const present = existsSync(PROVIDERS)
+const present = PATCHES.some(path => existsSync(path))
 const read = (path: string): string => readFileSync(path, 'utf8')
 const doc = read(join(process.cwd(), 'docs', '009-model-pool.md'))
 
-interface Provider { id: string; models?: string[] }
-interface Group { id?: string; name?: string; members?: string[]; unlists?: boolean }
-interface Catalog { providers?: Provider[]; groups?: Group[] }
-interface MagpieSettings { visible?: Record<string, string[]> }
-interface ClaudeSettings { modelPicker?: { options?: { model: string; label?: string }[] } }
+interface ClaudeSettings { env?: Record<string, string>; model?: string }
 
-/** The rows of the group table in 009: the group id and its members. */
-function table(): { id: string; members: string[] }[] {
-  const lines = doc.split('\n')
-  const start = lines.findIndex(line => line.startsWith('## Routing groups'))
-  const end = lines.findIndex((line, index) => index > start && line.startsWith('## '))
-  const rows = lines.slice(start, end < 0 ? undefined : end).filter(line => line.startsWith('| `group/'))
-  return rows.map(row => {
-    const cells = row.split('|').slice(1, -1).map(cell => cell.trim())
-    const members = [...(cells[1] ?? '').matchAll(/`([^`]+)`/g)].map(match => match[1]!)
-    return { id: (cells[0] ?? '').replace(/`/g, ''), members }
-  })
+const patches = PATCHES.filter(path => existsSync(path)).map(read)
+
+/** The text of one top-level profile entry, up to the next one. */
+function entry(patch: string, id: string): string {
+  const start = patch.indexOf(`- id: ${id}`)
+  if (start < 0) return ''
+  // the next top-level entry: `- id:` at the left margin, not an indented one
+  const rest = patch.slice(start + 1)
+  const next = rest.search(/^- id: /m)
+  return patch.slice(start, next < 0 ? undefined : start + 1 + next)
 }
 
-/** The models magpie's catalog lists, by the pool that serves them. */
-function models(): string[] {
-  const catalog = JSON.parse(read(PROVIDERS)) as Catalog
-  return (catalog.providers ?? []).flatMap(provider => (provider.models ?? []).map(model => `${provider.id}/${model}`))
+/** The model ids a patch declares under its `llm-pi-ai` provider. */
+function declaredModels(patch: string): string[] {
+  const section = entry(patch, 'llm-pi-ai')
+  const models = section.indexOf('models:')
+  if (models < 0) return []
+  return [...section.slice(models).matchAll(/^\s+- id: (.+)$/gm)].map(match => match[1]!.trim())
 }
 
-/** The models a group keeps out of the agents' lists (listed=no). */
-function unlisted(): string[] {
-  const catalog = JSON.parse(read(PROVIDERS)) as Catalog
-  return (catalog.groups ?? [])
-    .filter(group => group.unlists)
-    .flatMap(group => group.members ?? [])
+/** The route a patch points its provider at. */
+function route(patch: string): { baseURL?: string; apiKeyEnv?: string; api?: string } {
+  const section = entry(patch, 'llm-pi-ai')
+  if (!section) return {}
+  const value = (key: string): string | undefined => {
+    const found = section.match(new RegExp(`^\\s+${key}: (.+)$`, 'm'))
+    return found?.[1]?.trim().replace(/^["']|["']$/g, '')
+  }
+  return { baseURL: value('baseURL'), apiKeyEnv: value('apiKeyEnv'), api: value('api') }
+}
+
+/** The model a patch names as its default. */
+function defaultModel(patch: string): string | undefined {
+  const section = entry(patch, 'agent-default-model')
+  return section.match(/^\s+model: (.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g, '')
 }
 
 describe('009 Model pool', () => {
-  it('names every routing group the machine has, and no group it does not', () => {
+  it('names every model the machine declares, and no model it does not', () => {
     if (!present) return
-    const catalog = JSON.parse(read(PROVIDERS)) as Catalog
-    const live = (catalog.groups ?? [])
-      .filter(group => group.members?.length)
-      .map(group => `group/${group.id ?? group.name}`)
-      .sort()
-    expect(table().map(row => row.id).sort()).toEqual(live)
+    const live = new Set(patches.flatMap(declaredModels))
+    expect(live.size).toBeGreaterThan(0)
+    for (const model of live) expect(doc).toContain(`\`${model}\``)
   })
-  it('names each group the way the machine has it', () => {
+  it('names no model the machine does not declare', () => {
     if (!present) return
-    const catalog = JSON.parse(read(PROVIDERS)) as Catalog
-    const live = new Map((catalog.groups ?? [])
-      .filter(group => group.members?.length)
-      .map(group => [`group/${group.id ?? group.name}`, group.members!]))
-    for (const row of table()) {
-      expect(live.get(row.id)).toEqual(row.members)
+    const live = new Set(patches.flatMap(declaredModels))
+    // the table's model column: every backticked id in a table row that names a model
+    const rows = doc.split('\n').filter(line => line.startsWith('| `') && line.includes('|'))
+    const named = rows.flatMap(row => [...row.matchAll(/`([^`]+)`/g)].map(match => match[1]!))
+    for (const name of named) {
+      // a group-qualified id is the same model, named with its pool
+      const bare = name.startsWith('aikey4k/') ? name.slice('aikey4k/'.length) : name
+      if (!/^[A-Za-z]/.test(bare)) continue
+      expect(live.has(bare) || live.has(name)).toBe(true)
     }
   })
-  it('counts the models the machine serves, and counts them right', () => {
+  it('says where the gateway is, the way the machine is pointed at it', () => {
     if (!present) return
-    const listed = models()
-    const said = doc.match(/magpie's catalog lists (\d+) models/)
-    expect(said?.[1]).toBe(String(listed.length))
-  })
-  it('mentions every model of the pool it names', () => {
-    if (!present) return
-    // a group table that names a model the pool no longer serves is a lie
-    const known = new Set(models())
-    const groups = new Set((JSON.parse(read(PROVIDERS)) as Catalog).groups
-      ?.filter(group => group.members?.length)
-      .map(group => `group/${group.id ?? group.name}`) ?? [])
-    for (const row of table()) {
-      for (const member of row.members) {
-        // a member may be another group, which is offered in its place
-        expect(known.has(member) || groups.has(member) || member.endsWith('-Preview')).toBe(true)
-      }
+    for (const patch of patches) {
+      const { baseURL, apiKeyEnv } = route(patch)
+      if (!baseURL) continue
+      expect(doc).toContain(baseURL)
+      if (apiKeyEnv) expect(doc).toContain(apiKeyEnv)
     }
   })
-  it('keeps the free channel on the pool that serves it', () => {
+  it('says which model each role uses, the way the machine is set up', () => {
     if (!present) return
-    const listed = models()
-    expect(listed).toContain('aikey4k/qiniu/conatus-free')
-    expect(doc).toContain('magpie provider models aikey4k +qiniu/conatus-free')
-  })
-  it('shows every agent only what the doc says', () => {
-    if (!present || !existsSync(SETTINGS)) return
-    const settings = JSON.parse(read(SETTINGS)) as MagpieSettings
-    for (const agent of ['claude', 'dsh']) {
-      const said = doc.match(new RegExp(`magpie visible ${agent} ([a-z0-9,-]+)`))
-      expect([...(settings.visible?.[agent] ?? [])].sort()).toEqual(said?.[1]?.split(',').sort() ?? [])
+    for (const patch of patches) {
+      const model = defaultModel(patch)
+      if (model) expect(doc).toContain(`\`${model}\``)
     }
   })
-  it('says how the narrowing is made and undone', () => {
-    expect(doc).toContain('magpie visible claude aikey4k,claude,dsh,cheap,alt,dsh-free')
-    expect(doc).toContain('magpie visible dsh aikey4k,claude,dsh,cheap,alt,dsh-free')
-    expect(doc).toContain('magpie visible claude all')
+  it('names the free channel, whose limit is the one that bites', () => {
+    if (!present) return
+    const live = new Set(patches.flatMap(declaredModels))
+    if (!live.has('qiniu/conatus-free')) return
+    expect(doc).toContain('qiniu/conatus-free')
+    expect(doc).toContain('free_campaign_global_limit')
   })
-  it('keeps the picker on the models the agent is shown', () => {
-    if (!present || !existsSync(CLAUDE)) return
-    const catalog = JSON.parse(read(PROVIDERS)) as Catalog
-    const settings = JSON.parse(read(SETTINGS)) as MagpieSettings
-    // a group is offered through the group alone (listed=no): its own models
-    // leave the lists, and the group itself is offered only if it is visible
-    const groupIds = new Set((catalog.groups ?? []).map(group => group.id ?? group.name))
-    const hidden = new Set(unlisted())
-    const visible = settings.visible?.claude ?? []
-    const groups = visible.filter(name => groupIds.has(name)).map(name => `group/${name}`)
-    const pools = visible.filter(name => !groupIds.has(name))
-    const models = pools.flatMap(pool => (catalog.providers ?? [])
-      .filter(provider => provider.id === pool)
-      .flatMap(provider => (provider.models ?? []).map(model => `${pool}/${model}`)))
-      .filter(model => !hidden.has(model))
-    const options = (JSON.parse(read(CLAUDE)) as ClaudeSettings).modelPicker?.options ?? []
-    expect(options.map(option => option.model.replace(/\[1m\]$/, '')).sort())
-      .toEqual([...groups, ...models].sort())
+  it('says that a model the catalog does not describe has to be declared in full', () => {
+    // the harness refuses a model whose protocol it cannot infer; the free
+    // channel is one, and the doc has to say so or the next reader repeats the
+    // mistake
+    if (!present) return
+    if (!new Set(patches.flatMap(declaredModels)).has('qiniu/conatus-free')) return
+    expect(doc).toMatch(/route level|route's `api`/)
   })
-  it('lists every model once, however many pools serve it', () => {
-    if (!present || !existsSync(CLAUDE)) return
-    const options = (JSON.parse(read(CLAUDE)) as ClaudeSettings).modelPicker?.options ?? []
-    const named = options
-      .filter(option => !option.model.startsWith('group/'))
-      .map(option => option.model.replace(/\[1m\]$/, '').split('/').slice(1).join('/'))
-    expect(named.length).toBeGreaterThan(0)
-    expect(new Set(named).size).toBe(named.length)
+  it('says how the thinking-off request behaves', () => {
+    // a request that asks for no thinking is routed to the free channel, and
+    // the free channel's limit answers it
+    expect(doc).toContain('thinking: disabled')
+    expect(doc).toContain('free_campaign_global_limit')
   })
-  it('shows the name of the group, so the model behind it is visible', () => {
+  it('keeps the picker consistent with what the agent is shown', () => {
     if (!present || !existsSync(CLAUDE)) return
-    const catalog = JSON.parse(read(PROVIDERS)) as Catalog
-    const names = new Map((catalog.groups ?? [])
-      .filter(group => group.members?.length)
-      .map(group => [`group/${group.id ?? group.name}`, group.name ?? '']))
-    const options = (JSON.parse(read(CLAUDE)) as ClaudeSettings).modelPicker?.options ?? []
+    const settings = JSON.parse(read(CLAUDE)) as ClaudeSettings
+    const options = (settings as { modelPicker?: { options?: { model: string }[] } }).modelPicker?.options ?? []
+    if (options.length === 0) return
+    const live = new Set(patches.flatMap(declaredModels))
     for (const option of options) {
       const id = option.model.replace(/\[1m\]$/, '')
-      if (!id.startsWith('group/')) continue
-      expect((option.label ?? '').startsWith(names.get(id) ?? ' ')).toBe(true)
+      const bare = id.startsWith('aikey4k/') ? id.slice('aikey4k/'.length) : id
+      if (!live.has(bare) && !live.has(id)) expect(doc).toContain(id)
     }
-  })
-  it('offers the community compute through its group alone', () => {
-    if (!present || !existsSync(CLAUDE)) return
-    const catalog = JSON.parse(read(PROVIDERS)) as Catalog
-    const settings = JSON.parse(read(SETTINGS)) as MagpieSettings
-    const options = (JSON.parse(read(CLAUDE)) as ClaudeSettings).modelPicker?.options ?? []
-    const shown = options.map(option => option.model.replace(/\[1m\]$/, ''))
-    const known = new Set(models())
-    const hidden = (catalog.groups ?? []).filter(group => group.unlists)
-    expect(hidden.length).toBeGreaterThan(0)
-    for (const group of hidden) {
-      for (const member of group.members ?? []) {
-        if (!known.has(member)) continue
-        // a model a group keeps to itself is not offered on its own
-        expect(shown).not.toContain(member)
-      }
-    }
-    // and the group itself is offered to both agents
-    for (const agent of ['claude', 'dsh']) {
-      expect(settings.visible?.[agent] ?? []).toContain('ms')
-    }
-    expect(doc).toContain('listed=no')
-  })
-  it('says who keeps the refusal readable', () => {
-    // a refusal is only recoverable if both gateways can read it: one must
-    // not take the field name away, the other must read it either way
-    expect(doc).toContain('***.type')
-    expect(doc).toMatch(/\*\*new-api\*\* keeps the field name/)
-    expect(doc).toMatch(/\*\*magpie\*\* reads a masked name/)
   })
 })
