@@ -7,11 +7,11 @@ import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { initializeRoleModel } from '../src/app/role-models.ts'
 const contexts: Context[] = []
 afterEach(async () => { await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose())); vi.restoreAllMocks() })
-async function fixture() {
+async function fixture(routable: string[] = ['existing']) {
   const ctx = new Context(); contexts.push(ctx); await ctx.plugin(SystemPrompt)
   const resolve = vi.fn(async value => value)
   const flush = vi.fn(async () => {})
-  ctx.reflect.provide('llm', { resolveCallConfig: resolve })
+  ctx.reflect.provide('llm', { resolveCallConfig: resolve, listProviders: () => routable.map(id => ({ id, name: id })) })
   ctx.reflect.provide('sessionPersistence', { flush })
   const session = Session.create(SessionId('role-model'))
   const agent = { ctx, session } as Agent
@@ -53,6 +53,15 @@ it.each(['header', 'selection'])('preserves a resumed Session with existing %s',
   else agent.session.append('model/selection', existing)
   await initializeRoleModel(ctx, agent, { provider: 'worker', model: 'new' })
   expect(resolve).not.toHaveBeenCalled()
+})
+it('seeds the role model when the header names a provider that no longer has an adapter', async () => {
+  const { ctx, agent, resolve, request } = await fixture(['routable'])
+  agent.session.append('request/header', { header: { config: { provider: 'gone', model: 'old' } }, reason: 'initial' })
+  await initializeRoleModel(ctx, agent, { provider: 'routable', model: 'new' })
+  expect(resolve).toHaveBeenCalledOnce()
+  expect(agent.session.snapshotEvents().some(event => event.type === 'model/selection')).toBe(true)
+  await ctx.systemPrompt.assemble()
+  expect(await request()).toEqual({ provider: 'routable', model: 'new' })
 })
 it('inherits the host when unset and fails unavailable routes before recording a selection', async () => {
   const { ctx, agent, resolve, request } = await fixture()

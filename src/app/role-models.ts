@@ -11,10 +11,38 @@ export async function resolveRoleModel(ctx: Context, model: RoleModel): Promise<
   return { provider: value.provider, model: value.model, ...(value.reasoningEffort ? { reasoningEffort: value.reasoningEffort } : {}) }
 }
 
-/** Seed a role's configured model onto a brand-new session before its first request, leaving later manual or durable selections intact. */
+/**
+ * Whether a provider still has an adapter registered.
+ *
+ * A Session's persisted request header names the provider its earlier turns
+ * used. When that provider is gone — a gateway was renamed, a plugin was
+ * removed — every later request on that Session fails with `NO_ADAPTER`, and
+ * the Session can no longer work at all. This answers whether that happened.
+ *
+ * The answer is local: it reads the registered routes, so it costs no request.
+ */
+export function providerRoutable(ctx: Context, provider: string): boolean {
+  return ctx.llm.listProviders().some(route => route.id === provider)
+}
+
+/**
+ * Seed a role's configured model onto a session before its first request.
+ *
+ * A later manual or durable selection is left intact: the Session that already
+ * carries a `model/selection` event keeps the model somebody chose.
+ *
+ * A Session that only carries a request **header** has no such choice — the
+ * header records the provider its earlier turns happened to use, and that
+ * provider may no longer exist. Then the Session would fail every request with
+ * `NO_ADAPTER`, so the role's configured model is seeded instead. A header
+ * whose provider still resolves is respected, so an operator's choice of
+ * provider survives.
+ */
 export async function initializeRoleModel(ctx: Context, agent: Agent, model: RoleModel | null): Promise<void> {
   if (!model) return
-  if (agent.session.requestHeader() || agent.session.snapshotEvents().some(event => event.type === 'model/selection')) return
+  if (agent.session.snapshotEvents().some(event => event.type === 'model/selection')) return
+  const header = agent.session.requestHeader()
+  if (header && providerRoutable(ctx, header.config.provider)) return
   const selected = await resolveRoleModel(ctx, model)
   // Avoid selectModel because it mutates the global DSH default; inject the selection for the initial request only.
   agent.session.append('model/selection', selected)
